@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     status TEXT NOT NULL DEFAULT 'pending');
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS topics (
+    chat_id TEXT, thread_id INTEGER, name TEXT NOT NULL, PRIMARY KEY (chat_id, thread_id));
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -102,6 +104,15 @@ class Store:
         self.db.execute("UPDATE drafts SET chat_id = ? WHERE chat_id = ?", (new, old))
         self.db.execute("DELETE FROM chats WHERE id = ?", (old,))
         self.save_chat(new, "telegram", title)
+
+    def save_topic(self, chat_id: str, thread_id: int, name: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO topics VALUES (?, ?, ?)", (chat_id, thread_id, name))
+
+    def topic(self, chat_id: str, thread_id: int) -> str:
+        row = self.db.execute(
+            "SELECT name FROM topics WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
+        ).fetchone()
+        return row["name"] if row else ""
 
     # --- messages ---
 

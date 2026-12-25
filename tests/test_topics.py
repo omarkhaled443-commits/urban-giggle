@@ -1,28 +1,41 @@
 from types import SimpleNamespace as Obj
 
-from tools.make_topics import TOPICS, make
+from assistant.store import Store
+from tools.make_topics import CHAT, OLD, TOPICS, make
 
 
 class FakeBot:
     id, username = 9, "b"
 
-    def __init__(self, allowed):
-        self.allowed, self.made = allowed, []
+    def __init__(self, rights):
+        self.rights, self.calls = rights, []
 
     async def get_chat(self, chat_id):
-        return Obj(title="G", is_forum=True)
+        return Obj(title="G")
 
     async def get_chat_member(self, chat_id, user_id):
-        return Obj(can_manage_topics=self.allowed)
+        return Obj(**dict.fromkeys(self.rights, True))
 
     async def create_forum_topic(self, chat_id, name):
-        self.made.append(name)
-        return Obj(message_thread_id=len(self.made))
+        self.calls.append(name)
+        return Obj(message_thread_id=100 + len(self.calls))
+
+    async def edit_forum_topic(self, chat_id, thread, name):
+        self.calls.append(name)
+
+    async def delete_forum_topic(self, chat_id, thread):
+        self.calls.append(thread)
 
 
 async def test_topics_are_made_once_with_the_first_on_top(tmp_path):
-    record = str(tmp_path / "t.json")
-    assert not await make(FakeBot(False), -1, record)
-    bot = FakeBot(True)
-    assert await make(bot, -1, record) and await make(bot, -1, record)
-    assert bot.made == TOPICS[::-1]
+    record, store = str(tmp_path / "t.json"), Store(":memory:")
+    assert not await make(FakeBot([]), store, record, False)
+    assert store.is_active(str(CHAT))
+    bot = FakeBot(["can_manage_topics"])
+    assert await make(bot, store, record, False) and await make(bot, store, record, False)
+    assert bot.calls == [name for name, _ in reversed(TOPICS)]
+    assert store.topic(str(CHAT), 25) == "3. Impediments Log" and store.topic(str(CHAT), 11) == "HSE"
+    assert not await make(bot, store, record, True)  # needs the right to delete
+    bot = FakeBot(["can_manage_topics", "can_delete_messages"])
+    assert await make(bot, store, record, True)
+    assert bot.calls == list(OLD)

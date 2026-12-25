@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import replace
 
 import anthropic
+import httpx
 from telegram import (
     BotCommand,
     InlineKeyboardButton,
@@ -374,10 +375,41 @@ class Assistant:
             return
         if not self.store.is_active(chat_id):
             return
+        topic = self.topic_name(msg)
         if text := describe(msg):
+            if topic:
+                text = f"[topic: {topic}] {text}"
             self.store.save_chat(chat_id, "telegram", msg.chat.title)  # follows renames
             row = (str(msg.message_id), int(msg.date.timestamp()), sender_name(msg), text)
             self.store.add_messages(chat_id, [row])
+            if self.config.relay_url and update.message:  # new messages only, not edits
+                context.application.create_task(self.relay(msg, text))
+
+    def topic_name(self, msg: Message) -> str:
+        """The forum topic a message is in, learned from Telegram's own topic notices."""
+        if not msg.is_topic_message:
+            return ""
+        chat_id, thread = str(msg.chat.id), msg.message_thread_id
+        change = msg.forum_topic_created or msg.forum_topic_edited
+        if change and change.name:
+            self.store.save_topic(chat_id, thread, change.name)
+        if name := self.store.topic(chat_id, thread):
+            return name
+        root = msg.reply_to_message
+        return root.forum_topic_created.name if root and root.forum_topic_created else ""
+
+    async def relay(self, msg: Message, text: str) -> None:
+        """Send a copy of a group message to another service, in Telegram's own field names."""
+        body = {**msg.to_dict(), "text": text, "date": msg.date.isoformat()}
+        for wait in (2, 10, 60, 0):
+            try:
+                async with httpx.AsyncClient(timeout=20) as client:
+                    (await client.post(self.config.relay_url, json=body)).raise_for_status()
+                return
+            except httpx.HTTPError as error:
+                log.warning("Relay failed: %s", type(error).__name__)  # the URL is private
+                await asyncio.sleep(wait)
+        log.error("Gave up relaying message %s", msg.message_id)
 
     # --- scheduled ---
 

@@ -18,6 +18,7 @@ class Config:
     owner_context: str
     digest_time: time | None
     pair_code: str = ""
+    relay_url: str = ""
 
 
 def load() -> Config:
@@ -38,4 +39,5 @@ def load() -> Config:
         owner_context=env("OWNER_CONTEXT"),
         digest_time=time.fromisoformat(digest).replace(tzinfo=tz) if digest else None,
         pair_code=env("PAIR_CODE"),
+        relay_url=env("RELAY_URL"),
     )

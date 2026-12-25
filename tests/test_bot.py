@@ -3,9 +3,11 @@
 import asyncio
 import json
 import time
+from dataclasses import replace
 from zoneinfo import ZoneInfo
 
 import anthropic
+import httpx
 import httpx2
 import pytest
 from telegram import Update
@@ -240,6 +242,28 @@ async def test_group_upgrade_keeps_messages(bot):
     await bot.message("after", GROUP, OTHER)
     assert [r["text"] for r in bot.store.find_messages("-100")[0]] == ["before", "after"]
     assert not bot.store.chat("-5")
+
+
+async def test_topics_are_named_and_messages_relayed(bot, monkeypatch):
+    sent = []
+
+    async def post(self, url, json):
+        sent.append((url, json))
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    bot.assistant.config = replace(bot.assistant.config, relay_url="https://hook.test/x")
+    await bot.join(OWNER)
+    topic = {"message_thread_id": 7, "is_topic_message": True}
+    await bot.message(chat=GROUP, sender=OTHER, forum_topic_created={"name": "Old", "icon_color": 1}, **topic)
+    await bot.message(chat=GROUP, sender=OTHER, forum_topic_edited={"name": "3. Impediments"}, **topic)
+    msg = await bot.message("no concrete today", GROUP, OTHER, **topic)
+    await bot.update(edited_message={**msg, "edit_date": int(time.time()), "text": "no concrete"})
+    await asyncio.sleep(0)
+    assert [r["text"] for r in bot.store.find_messages()[0]] == ["[topic: 3. Impediments] no concrete"]
+    [(url, body)] = sent
+    assert url == "https://hook.test/x" and body["text"] == "[topic: 3. Impediments] no concrete today"
+    assert body["from"]["first_name"] == "Ahmed" and body["chat"]["title"] == "Site Team"
 
 
 async def test_paging_and_history_trim(bot):
