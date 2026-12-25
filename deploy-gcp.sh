@@ -2,13 +2,24 @@
 # Creates a small Google Cloud server and sets up the bot on it. Run it in Google Cloud Shell:
 #   ./deploy-gcp.sh PROJECT_ID
 # Safe to run again: it reuses the server, and rejoins a setup that is still running.
+# With "keys", the bot token and Claude API key are read from standard input, so nothing is asked.
 # Add --restart to drop that setup and begin it again with the latest code.
 set -euo pipefail
-PROJECT=${1:?Usage: ./deploy-gcp.sh PROJECT_ID [--restart]}
+PROJECT=${1:?Usage: ./deploy-gcp.sh PROJECT_ID [--restart | keys]}
 ZONE=${ZONE:-us-central1-a}
 NAME=telegram-assistant
 REPO=https://github.com/omarkhaled443-commits/urban-giggle.git
 target=("$NAME" --project="$PROJECT" --zone="$ZONE")
+
+keys=
+if [ "${2:-}" = keys ]; then
+  keys=$(cat)
+  if ! grep -Eq '[0-9]{6,}:[A-Za-z0-9_-]{35}' <<<"$keys" || ! grep -q 'sk-ant-[A-Za-z0-9_-]' <<<"$keys"; then
+    echo "The bot token or the Claude API key is missing or incomplete. Nothing was changed."
+    exit 1
+  fi
+  exec </dev/tty
+fi
 
 echo "Turning on Compute Engine (can take a minute)..."
 gcloud services enable compute.googleapis.com --project="$PROJECT"
@@ -39,8 +50,12 @@ command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -
 [ -d urban-giggle ] || git clone -q $REPO
 git -C urban-giggle pull -q"
 
-if [ "${2:-}" = --restart ]; then
+if [ -n "${2:-}" ]; then
   gcloud compute ssh "${target[@]}" --quiet --command="tmux kill-session -t setup 2>/dev/null || true"
+fi
+
+if [ -n "$keys" ]; then
+  gcloud compute ssh "${target[@]}" --quiet --command="umask 077; cat >urban-giggle/keys.txt" <<<"$keys"
 fi
 
 gcloud compute ssh "${target[@]}" --quiet \

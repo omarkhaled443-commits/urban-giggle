@@ -68,13 +68,14 @@ def key_works(key: str) -> bool:
 
 async def ask_keys() -> tuple[str, str]:
     token = key = ""
-    print("\nPaste the bot token and the Claude API key, together or one by one, then press Enter.")
-    print("Nothing shows on the screen as you paste.")
+    if sys.stdin.isatty():
+        print("\nPaste the bot token and the Claude API key, together or one by one, then press Enter.")
+        print("Nothing shows on the screen as you paste.")
     with hidden_input():
         while not (token and key):
             line = sys.stdin.readline()
             if not line:
-                raise SystemExit("Input closed before both keys were entered.")
+                raise SystemExit("Setup needs a working bot token and Claude API key.")
             if not (line := clean(line)):
                 continue
             new_token, new_key = find_keys(line)
@@ -84,7 +85,7 @@ async def ask_keys() -> tuple[str, str]:
                 key = new_key
             if not (new_token or new_key):
                 print("  That line has no complete bot token or Claude key in it.")
-            elif not (token and key):
+            elif sys.stdin.isatty() and not (token and key):
                 print(f"  Now paste the {'Claude API key' if token else 'bot token'}.")
     return token, key
 
@@ -97,7 +98,8 @@ def fill(template: str, values: dict[str, str]) -> str:
 
 async def main(folder: str) -> None:
     target = os.path.join(folder, ".env")
-    if os.path.exists(target) and not input(".env exists. Replace it? [y/n] ").lower().startswith("y"):
+    interactive = sys.stdin.isatty()
+    if interactive and os.path.exists(target) and not input(".env exists. Replace it? [y/n] ").lower().startswith("y"):
         return
     token, key = await ask_keys()
     code = str(100000 + secrets.randbelow(900000))

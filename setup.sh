@@ -8,7 +8,15 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 echo "Building the bot. On a small server this can take several minutes..."
 docker build -t telegram-assistant .
-docker run --rm -it -v "$PWD:/host" --user "$(id -u):$(id -g)" telegram-assistant python -m assistant.setup /host
+setup() {
+  docker run --rm "$1" -v "$PWD:/host" --user "$(id -u):$(id -g)" telegram-assistant python -m assistant.setup /host
+}
+if [ -f keys.txt ]; then  # left by deploy-gcp.sh
+  trap 'rm -f keys.txt' EXIT
+  setup -i <keys.txt
+else
+  setup -it
+fi
 docker compose up -d --build
 code=$(sed -n 's/^PAIR_CODE=//p' .env)
 echo

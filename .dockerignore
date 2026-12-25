@@ -4,3 +4,4 @@ data
 .venv
 tests
 **/__pycache__
+keys.txt
