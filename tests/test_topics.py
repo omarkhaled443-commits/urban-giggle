@@ -36,6 +36,8 @@ class FakeBot:
         self.topics[thread] = name
 
     async def delete_forum_topic(self, chat_id, thread):
+        if thread not in self.topics:
+            raise BadRequest("TOPIC_ID_INVALID")
         del self.topics[thread]
 
 
@@ -54,5 +56,12 @@ async def test_missing_topics_are_put_back_and_nothing_is_duplicated(tmp_path):
     del bot.topics[25]
     assert await make(bot, store, record, CHAT, REUSE, OLD, False)
     assert bot.made[-1] == "3. Impediments Log"
-    assert await make(bot, store, record, CHAT, REUSE, OLD, True)
+    for _ in range(2):
+        assert await make(bot, store, record, CHAT, REUSE, OLD, True)
     assert sorted(bot.topics.values()) == TOPICS
+
+
+async def test_replacing_the_old_set_directly(tmp_path):
+    bot = FakeBot("can_manage_topics", "can_delete_messages")
+    assert await make(bot, Store(":memory:"), str(tmp_path / "t.json"), CHAT, REUSE, OLD, True)
+    assert sorted(bot.topics.values()) == TOPICS and "HSE" not in bot.made

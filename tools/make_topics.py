@@ -29,6 +29,11 @@ TOPICS = [
 ]
 
 
+def is_gone(error: TelegramError) -> bool:
+    reason = error.message.lower().replace("_", " ")
+    return any(sign in reason for sign in ("id invalid", "thread not found", "topic not found", "topic deleted"))
+
+
 async def ensure(bot: Bot, chat_id: int, thread: int | None, name: str, icon: str = "") -> tuple[int, str]:
     """Give the topic this name, or create it if it is new or was deleted."""
     if thread:
@@ -36,10 +41,9 @@ async def ensure(bot: Bot, chat_id: int, thread: int | None, name: str, icon: st
             await bot.edit_forum_topic(chat_id, thread, name=name)
             return thread, "Kept"
         except TelegramError as error:
-            reason = error.message.lower().replace("_", " ")
-            if "not modified" in reason:
+            if "not modified" in error.message.lower().replace("_", " "):
                 return thread, "Kept"
-            if not any(sign in reason for sign in ("id invalid", "not found", "topic deleted")):
+            if not is_gone(error):
                 raise
     try:
         topic = await bot.create_forum_topic(chat_id, name, icon_custom_emoji_id=icon or None)
@@ -82,17 +86,9 @@ async def make(
             json.dump(finished, file)
 
     ok = True
-    for thread, (name, icon) in old.items():
+    for thread, (name, icon) in () if delete_old else old.items():
         key = f"old {thread}"
         current = finished.get(key, thread)
-        if delete_old:
-            try:
-                await bot.delete_forum_topic(chat_id, current)
-                print(f"  Deleted: {name}")
-            except TelegramError as error:
-                ok = False
-                print(f"  Could not delete {name}: {error.message}")
-            continue
         current, verb = await ensure(bot, chat_id, current, name, icon)
         note(key, current)
         store.save_topic(str(chat_id), current, name)
@@ -103,6 +99,17 @@ async def make(
         note(name, thread)
         store.save_topic(str(chat_id), thread, name)
         print(f"  {verb}: {name}")
+    # Only once the new set is complete.
+    for thread, (name, _) in old.items() if delete_old else ():
+        try:
+            await bot.delete_forum_topic(chat_id, finished.get(f"old {thread}", thread))
+            print(f"  Deleted: {name}")
+        except TelegramError as error:
+            if is_gone(error):
+                print(f"  Already deleted: {name}")
+            else:
+                ok = False
+                print(f"  Could not delete {name}: {error.message}")
     return ok
 
 
