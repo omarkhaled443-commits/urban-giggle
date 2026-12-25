@@ -11,9 +11,15 @@ from telegram import Bot
 from telegram.error import TelegramError
 
 
+def clean(pasted: str) -> str:
+    """Drop the invisible codes some terminals, mostly on phones, wrap around pasted text."""
+    pasted = re.sub(r"\x1b(?:\[[0-9;?]*[~A-Za-z]|O.)", "", pasted)
+    return "".join(c for c in pasted if "!" <= c <= "~")
+
+
 async def ask_token() -> tuple[str, Bot]:
     while True:
-        token = getpass("Bot token from @BotFather (hidden as you paste): ").strip()
+        token = clean(getpass("Bot token from @BotFather (hidden as you paste): "))
         try:
             bot = Bot(token)
             await bot.initialize()
@@ -25,7 +31,7 @@ async def ask_token() -> tuple[str, Bot]:
 
 def ask_key(model: str) -> str:
     while True:
-        key = getpass("Claude API key from platform.claude.com (hidden as you paste): ").strip()
+        key = clean(getpass("Claude API key from platform.claude.com (hidden as you paste): "))
         if not key:
             continue
         try:

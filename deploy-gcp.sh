@@ -2,8 +2,9 @@
 # Creates a small Google Cloud server and sets up the bot on it. Run it in Google Cloud Shell:
 #   ./deploy-gcp.sh PROJECT_ID
 # Safe to run again: it reuses the server, and rejoins a setup that is still running.
+# Add --restart to drop that setup and begin it again with the latest code.
 set -euo pipefail
-PROJECT=${1:?Usage: ./deploy-gcp.sh PROJECT_ID}
+PROJECT=${1:?Usage: ./deploy-gcp.sh PROJECT_ID [--restart]}
 ZONE=${ZONE:-us-central1-a}
 NAME=telegram-assistant
 REPO=https://github.com/omarkhaled443-commits/urban-giggle.git
@@ -37,6 +38,10 @@ gcloud compute ssh "${target[@]}" --quiet --command="set -e
 command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -qy -o DPkg::Lock::Timeout=600 tmux; }
 [ -d urban-giggle ] || git clone -q $REPO
 git -C urban-giggle pull -q"
+
+if [ "${2:-}" = --restart ]; then
+  gcloud compute ssh "${target[@]}" --quiet --command="tmux kill-session -t setup 2>/dev/null || true"
+fi
 
 gcloud compute ssh "${target[@]}" --quiet \
   --command="tmux new-session -A -s setup ./urban-giggle/server-setup.sh" -- -t
