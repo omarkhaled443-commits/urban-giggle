@@ -3,6 +3,7 @@
 #   ./update.sh DAILY_DIGEST=08:00 RELAY_URL=https://...
 set -euo pipefail
 cd "$(dirname "$0")"
+sudo sed -i -e '$a\' .env  # make sure the last line is complete
 for setting in "$@"; do
   name=${setting%%=*}
   [[ $setting =~ ^[A-Z_]+=[^[:space:]]*$ ]] || { echo "Not a setting: $name"; exit 1; }

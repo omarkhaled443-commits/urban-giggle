@@ -49,3 +49,10 @@ Run only one copy at a time; Telegram refuses a second one.
 
 `pip install -r requirements-dev.txt`, then `pytest`. The tests fake Telegram and Claude, so they
 need no keys.
+
+## Changing settings on the server
+
+`./update.sh DAILY_DIGEST=08:00` changes a setting in `.env` and restarts the bot with the latest code.
+
+Telegram delivers a bot's messages to one receiver only. To let another service see them too, set `RELAY_URL`
+to a webhook: the bot sends it a copy of every new message from the groups it is active in.

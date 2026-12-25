@@ -1,7 +1,9 @@
 from types import SimpleNamespace as Obj
 
 from assistant.store import Store
-from tools.make_topics import CHAT, OLD, TOPICS, make
+from tools.make_topics import TOPICS, make
+
+CHAT, REUSE, OLD = -100, {3: 25, 4: 14}, {10: "Site", 11: "HSE"}
 
 
 class FakeBot:
@@ -29,13 +31,14 @@ class FakeBot:
 
 async def test_topics_are_made_once_with_the_first_on_top(tmp_path):
     record, store = str(tmp_path / "t.json"), Store(":memory:")
-    assert not await make(FakeBot([]), store, record, False)
+    assert not await make(FakeBot([]), store, record, CHAT, REUSE, OLD, False)
     assert store.is_active(str(CHAT))
     bot = FakeBot(["can_manage_topics"])
-    assert await make(bot, store, record, False) and await make(bot, store, record, False)
-    assert bot.calls == [name for name, _ in reversed(TOPICS)]
+    for _ in range(2):
+        assert await make(bot, store, record, CHAT, REUSE, OLD, False)
+    assert bot.calls == TOPICS[::-1]
     assert store.topic(str(CHAT), 25) == "3. Impediments Log" and store.topic(str(CHAT), 11) == "HSE"
-    assert not await make(bot, store, record, True)  # needs the right to delete
+    assert not await make(bot, store, record, CHAT, REUSE, OLD, True)  # needs the right to delete
     bot = FakeBot(["can_manage_topics", "can_delete_messages"])
-    assert await make(bot, store, record, True)
+    assert await make(bot, store, record, CHAT, REUSE, OLD, True)
     assert bot.calls == list(OLD)
