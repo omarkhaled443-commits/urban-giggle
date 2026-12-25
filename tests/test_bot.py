@@ -12,7 +12,7 @@ from telegram import Update
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
-from assistant.bot import Assistant, split_text
+from assistant.bot import Assistant, Pairing, split_text
 from assistant.brain import Brain
 from assistant.config import Config
 from assistant.store import FORWARDED, Store
@@ -262,3 +262,26 @@ async def test_forget_and_split(bot):
     assert bot.store.find_messages()[1] == 0 and bot.store.is_active("-100")
     parts = split_text("line\n" * 3000)
     assert all(len(p) <= 4000 for p in parts) and "".join(parts).count("line") == 3000
+
+
+async def test_pairing_needs_the_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    config = Config("1:x", None, ZoneInfo("UTC"), str(tmp_path / "p.db"), "m", "", None, "123456")
+    store, telegram = Store(config.db_path), FakeTelegram()
+    app = Application.builder().token("1:x").request(telegram).get_updates_request(FakeTelegram()).build()
+    Pairing(config, store, app)
+    async with app:
+        bot = Harness(app, telegram, None, store, None)
+        stranger = {**PRIVATE, "id": 2}
+        for _ in range(5):
+            await bot.message("111111", stranger, OTHER)
+        await bot.message("123456", stranger, OTHER)  # too many wrong tries
+        assert store.owner() is None
+        await bot.message("/start")
+        await bot.message("١٢٣٤٥٦")
+        assert store.owner() == 1 and "You're my owner now" in telegram.sent()[-1]
+        await bot.message("/tasks")
+        assert telegram.sent()[-1] == "No open tasks."
+        count = len(telegram.calls)
+        await bot.message("123456", {**PRIVATE, "id": 3}, {**OTHER, "id": 3})
+        assert store.owner() == 1 and len(telegram.calls) == count

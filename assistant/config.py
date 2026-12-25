@@ -11,12 +11,13 @@ from dotenv import load_dotenv
 @dataclass(frozen=True)
 class Config:
     telegram_token: str
-    owner_id: int | None  # None = setup mode: the bot only tells you your ID
+    owner_id: int | None  # None until the owner has paired with the bot
     tz: ZoneInfo
     db_path: str
     model: str
     owner_context: str
     digest_time: time | None
+    pair_code: str = ""
 
 
 def load() -> Config:
@@ -36,4 +37,5 @@ def load() -> Config:
         model=env("CLAUDE_MODEL", "claude-opus-5-6"),
         owner_context=env("OWNER_CONTEXT"),
         digest_time=time.fromisoformat(digest).replace(tzinfo=tz) if digest else None,
+        pair_code=env("PAIR_CODE"),
     )

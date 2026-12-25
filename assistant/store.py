@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     status TEXT NOT NULL DEFAULT 'pending');
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 _ARABIC = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ـ": None})
@@ -45,6 +46,15 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+
+    # --- owner ---
+
+    def owner(self) -> int | None:
+        row = self.db.execute("SELECT value FROM settings WHERE name = 'owner'").fetchone()
+        return int(row["value"]) if row else None
+
+    def set_owner(self, user_id: int) -> None:
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES ('owner', ?)", (str(user_id),))
 
     # --- chats ---
 

@@ -1,70 +1,92 @@
-"""Interactive first-time setup: checks the keys, finds the owner's ID and writes the .env file."""
+"""First-time setup: takes the two keys, checks them and writes the .env file."""
 
 import asyncio
 import os
 import re
+import secrets
 import sys
-from getpass import getpass
+import termios
+from contextlib import contextmanager
 
 import anthropic
 from telegram import Bot
 from telegram.error import TelegramError
 
+TOKEN = re.compile(r"\d{6,}:[\w-]{35}", re.A)
+KEY = re.compile(r"sk-ant-[\w-]+", re.A)
+
 
 def clean(pasted: str) -> str:
     """Drop the invisible codes some terminals, mostly on phones, wrap around pasted text."""
     pasted = re.sub(r"\x1b(?:\[[0-9;?]*[~A-Za-z]|O.)", "", pasted)
-    return "".join(c for c in pasted if "!" <= c <= "~")
+    return "".join(c for c in pasted if " " <= c <= "~").strip()
 
 
-async def ask_token() -> tuple[str, Bot]:
-    while True:
-        token = clean(getpass("Bot token from @BotFather (hidden as you paste): "))
-        try:
-            bot = Bot(token)
-            await bot.initialize()
-            print(f"  OK: @{bot.username}")
-            return token, bot
-        except TelegramError as error:
-            reason = error.message.replace(token, "[hidden]") if token else "nothing was pasted"
-            print(f"  Telegram did not accept it: {reason}")
+def find_keys(line: str) -> tuple[str, str]:
+    """The bot token and the Claude key in a line, each empty if it isn't there."""
+    key = KEY.search(line)
+    token = TOKEN.search(line)
+    return token[0] if token else "", key[0] if key else ""
 
 
-def ask_key(model: str) -> str:
-    while True:
-        key = clean(getpass("Claude API key from platform.claude.com (hidden as you paste): "))
-        if not key:
-            continue
-        try:
-            anthropic.Anthropic(api_key=key).models.retrieve(model)
-            print("  OK")
-            return key
-        except anthropic.APIError as error:
-            print(f"  Claude did not accept it: {error}")
+@contextmanager
+def hidden_input():
+    """Stop the terminal showing input. Unlike getpass, keeps lines that were pasted together."""
+    if not sys.stdin.isatty():
+        yield
+        return
+    old = termios.tcgetattr(sys.stdin)
+    new = termios.tcgetattr(sys.stdin)
+    new[3] &= ~termios.ECHO
+    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, new)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old)
 
 
-async def check_privacy(bot: Bot) -> None:
-    while not (await bot.get_me()).can_read_all_group_messages:
-        print("\nYour bot can't read normal group messages yet.")
-        print("In @BotFather: send /setprivacy, choose your bot, then Disable.")
-        if input("Press Enter when done, or type skip: ").strip().lower() == "skip":
-            return
+async def token_works(token: str) -> bool:
+    try:
+        bot = Bot(token)
+        await bot.initialize()
+    except TelegramError as error:
+        print(f"  Bot token: not accepted. {error.message.replace(token, '[hidden]')}")
+        return False
+    print(f"  Bot token: OK, @{bot.username}")
+    return True
 
 
-async def find_owner(bot: Bot) -> int:
-    print(f"\nNow open https://t.me/{bot.username} from your own account and send it any message.")
-    offset = None
-    while True:
-        for update in await bot.get_updates(offset=offset, timeout=20, allowed_updates=["message"]):
-            offset = update.update_id + 1
-            msg = update.message
-            if not msg or msg.chat.type != "private":
+def key_works(key: str) -> bool:
+    try:
+        anthropic.Anthropic(api_key=key).models.retrieve("claude-opus-5-6")
+    except anthropic.APIError as error:
+        print(f"  Claude key: not accepted. {error}")
+        return False
+    print("  Claude key: OK")
+    return True
+
+
+async def ask_keys() -> tuple[str, str]:
+    token = key = ""
+    print("\nPaste the bot token and the Claude API key, together or one by one, then press Enter.")
+    print("Nothing shows on the screen as you paste.")
+    with hidden_input():
+        while not (token and key):
+            line = sys.stdin.readline()
+            if not line:
+                raise SystemExit("Input closed before both keys were entered.")
+            if not (line := clean(line)):
                 continue
-            user = msg.from_user
-            handle = f" (@{user.username})" if user.username else ""
-            if input(f"  Message from {user.full_name}{handle}. Is this you? [y/n] ").lower().startswith("y"):
-                await bot.get_updates(offset=offset, timeout=0)  # mark it as read
-                return user.id
+            new_token, new_key = find_keys(line)
+            if new_token and await token_works(new_token):
+                token = new_token
+            if new_key and key_works(new_key):
+                key = new_key
+            if not (new_token or new_key):
+                print("  That line has no complete bot token or Claude key in it.")
+            elif not (token and key):
+                print(f"  Now paste the {'Claude API key' if token else 'bot token'}.")
+    return token, key
 
 
 def fill(template: str, values: dict[str, str]) -> str:
@@ -77,20 +99,14 @@ async def main(folder: str) -> None:
     target = os.path.join(folder, ".env")
     if os.path.exists(target) and not input(".env exists. Replace it? [y/n] ").lower().startswith("y"):
         return
-    token, bot = await ask_token()
-    key = ask_key("claude-opus-5-6")
-    await check_privacy(bot)
-    owner = await find_owner(bot)
-    digest = input("\nDaily digest time, such as 08:00 (Enter for none): ").strip()
-    if digest and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", digest):
-        print("  Not a 24-hour HH:MM time, so the daily digest is off. You can set it in .env later.")
-        digest = ""
+    token, key = await ask_keys()
+    code = str(100000 + secrets.randbelow(900000))
     with open(os.path.join(folder, ".env.example")) as file:
-        values = {"TELEGRAM_BOT_TOKEN": token, "ANTHROPIC_API_KEY": key}
-        text = fill(file.read(), {**values, "OWNER_ID": str(owner), "DAILY_DIGEST": digest})
+        values = {"TELEGRAM_BOT_TOKEN": token, "ANTHROPIC_API_KEY": key, "PAIR_CODE": code}
+        text = fill(file.read(), values)
     with open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
         file.write(text)
-    print("Settings saved.")
+    print("Both keys saved. Starting the bot...")
 
 
 if __name__ == "__main__":

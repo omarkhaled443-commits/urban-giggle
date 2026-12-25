@@ -4,6 +4,8 @@ import asyncio
 import base64
 import contextlib
 import logging
+from collections import Counter
+from dataclasses import replace
 
 import anthropic
 from telegram import (
@@ -31,7 +33,7 @@ from telegram.ext import (
 from . import whatsapp
 from .brain import DIGEST, Brain, Reply
 from .config import Config, load
-from .store import FORWARDED, Store
+from .store import FORWARDED, Store, normalise
 
 log = logging.getLogger(__name__)
 
@@ -411,10 +413,33 @@ class Assistant:
             app.job_queue.run_daily(self.daily_digest, self.config.digest_time)
 
 
-async def tell_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(
-        f"Your Telegram ID is {update.effective_user.id}. Set OWNER_ID to it and restart me."
-    )
+class Pairing:
+    """Before the bot has an owner: the first person to send the setup code becomes it."""
+
+    TRIES = 5
+
+    def __init__(self, config: Config, store: Store, app: Application):
+        self.config, self.store, self.app = config, store, app
+        self.wrong: Counter = Counter()
+        self.handler = MessageHandler(filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE, self.on_message)
+        app.add_handler(self.handler)
+
+    async def on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        text = normalise(update.message.text or "").strip()
+        if self.wrong[user.id] >= self.TRIES:
+            return
+        if not self.config.pair_code or text != self.config.pair_code:
+            if text.isdecimal():
+                self.wrong[user.id] += 1
+            await update.message.reply_text("Send me the 6-digit code shown at the end of setup.")
+            return
+        self.store.set_owner(user.id)
+        config = replace(self.config, owner_id=user.id)
+        assistant = Assistant(config, self.store, Brain(config, self.store))
+        assistant.register(self.app)
+        self.app.remove_handler(self.handler)
+        await assistant.say(context.bot, "You're my owner now. I'll answer only you.\n\n" + HELP)
 
 
 async def set_commands(app: Application) -> None:
@@ -435,10 +460,12 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines contain the bot token
     config = load()
     app = Application.builder().token(config.telegram_token).post_init(set_commands).build()
-    if config.owner_id is None:
-        log.warning("OWNER_ID is not set. Message the bot to get your ID; nothing else works yet.")
-        app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE, tell_id))
+    store = Store(config.db_path)
+    owner = config.owner_id or store.owner()
+    if owner is None:
+        log.info("No owner yet. Waiting for the pairing code.")
+        Pairing(config, store, app)
     else:
-        store = Store(config.db_path)
+        config = replace(config, owner_id=owner)
         Assistant(config, store, Brain(config, store)).register(app)
     app.run_polling(allowed_updates=Update.ALL_TYPES)

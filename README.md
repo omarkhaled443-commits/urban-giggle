@@ -22,9 +22,9 @@ You need a computer or small server that stays on, with Docker.
    can't see normal group messages. Do it before adding the bot to any group.
 3. Create an API key in the [Claude Console](https://platform.claude.com). Usage is billed there,
    separately from a claude.ai plan. Set a monthly spend limit while you are there.
-4. On the machine that will host the bot, download this repository and run `./setup.sh`. It checks
-   both keys, finds your Telegram ID, writes `.env` and starts the bot.
-5. Send `/help` to the bot.
+4. On the machine that will host the bot, download this repository and run `./setup.sh`. Paste the
+   two keys when it asks. It checks them, starts the bot and shows a 6-digit code.
+5. Send that code to the bot. You become its owner, and it ignores everyone else from then on.
 
 To change a setting later, edit `.env` and run `docker compose up -d`.
 
@@ -36,7 +36,7 @@ Run only one copy at a time; Telegram refuses a second one.
 
 ## Privacy and safety
 
-- The bot ignores everyone but `OWNER_ID`, and leaves groups that anyone else adds it to.
+- The bot ignores everyone but its owner, and leaves groups that anyone else adds it to.
 - It never posts on its own. A draft goes out only when you tap **Send**.
 - Messages are stored unencrypted in `data/assistant.db` on your machine. Back that file up and
   protect it. `/forget <chat name>` deletes a chat's messages.
