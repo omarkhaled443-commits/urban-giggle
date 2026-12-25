@@ -361,3 +361,14 @@ async def test_owner_sets_the_relay_from_telegram(bot):
     assert not bot.assistant.relay_url
     await bot.message("/relay https://hook.test/x")
     assert bot.assistant.relay_url == bot.store.relay_url() == "https://hook.test/x"
+
+    hook = "https://hooks.zapier.com/hooks/catch/1/a/"
+    for text in (f"/relay {hook}", hook):  # pasted as code: Telegram marks no command
+        bot.store.set_relay_url("")
+        code = [{"type": "pre", "offset": 0, "length": len(text)}]
+        await bot.update(message={
+            "message_id": 5, "date": int(time.time()), "chat": PRIVATE, "from": OWNER,
+            "text": text, "entities": code,
+        })  # fmt: skip
+        assert bot.assistant.relay_url == hook
+    assert not bot.claude.requests

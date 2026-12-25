@@ -200,6 +200,14 @@ class Assistant:
     async def on_owner_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.message
         text = msg.text or msg.caption or ""
+        # Text pasted as code isn't a command to Telegram, so accept /relay, or just a webhook, as text.
+        words = text.split()
+        if words and words[0] == "/relay":
+            await self.set_relay(context.bot, words[1:])
+            return
+        if len(words) == 1 and words[0].startswith("https://hooks.zapier.com/hooks/catch/"):
+            await self.set_relay(context.bot, words)
+            return
         document = msg.document
         if document and (document.file_name or "").lower().endswith((".txt", ".zip")):
             await self.import_whatsapp(msg, context)
@@ -344,14 +352,17 @@ class Assistant:
 
     async def on_relay(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Set the webhook that gets a copy of group messages, for when .env is hard to reach."""
-        url = context.args[0] if len(context.args) == 1 else ""
+        await self.set_relay(context.bot, context.args)
+
+    async def set_relay(self, bot, words: list[str]) -> None:
+        url = words[0] if len(words) == 1 else ""
         if url != "off" and not url.startswith("https://"):
-            await self.say(context.bot, "Send /relay and the webhook's https:// address, or /relay off.")
+            await self.say(bot, "Send /relay and the webhook's https:// address, or /relay off.")
             return
         url = "" if url == "off" else url
         self.store.set_relay_url(url)
         state = "on" if self.relay_url else "off"
-        await self.say(context.bot, f"Copying group messages to the webhook is {state}.")
+        await self.say(bot, f"Copying group messages to the webhook is {state}.")
 
     # --- groups ---
 
