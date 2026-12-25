@@ -17,6 +17,7 @@ from telegram import (
     MessageOriginChannel,
     MessageOriginChat,
     MessageOriginHiddenUser,
+    ReplyParameters,
     Update,
 )
 from telegram.constants import ChatAction, ChatMemberStatus
@@ -44,7 +45,8 @@ HELP = """\
 I'm your personal assistant. Ask me anything in plain words, in Arabic or English.
 
 Connect chats:
-- Telegram group: add me to it. I read messages from then on.
+- Telegram group: add me to it. I read messages from then on. Mention me there and I answer you \
+in the group, using that group's messages only.
 - WhatsApp: open the chat, choose Export chat, Without media, and send me the file. \
 Send a newer export any time; only new messages are added.
 - Anything else: forward messages to me.
@@ -106,31 +108,37 @@ class Assistant:
         for part in split_text(text):
             await bot.send_message(self.config.owner_id, part, **kwargs)
 
-    async def answer(self, bot, text: str, attachment: dict | None = None, name: str = "") -> None:
+    async def think(self, bot, question, chat_id: int, thread_id: int | None = None) -> Reply:
+        """Wait for Claude's reply, showing "typing" in the chat, and put any failure in words."""
+
         async def typing():
             while True:
                 with contextlib.suppress(TelegramError):
-                    await bot.send_chat_action(self.config.owner_id, ChatAction.TYPING)
+                    await bot.send_chat_action(chat_id, ChatAction.TYPING, message_thread_id=thread_id)
                 await asyncio.sleep(4)
 
+        indicator = asyncio.create_task(typing())
+        try:
+            return await question
+        except anthropic.AuthenticationError:
+            return Reply("The Claude API key is missing or wrong. Check ANTHROPIC_API_KEY.")
+        except anthropic.RateLimitError:
+            return Reply("Claude is rate limited right now. Try again in a minute.")
+        except anthropic.APIStatusError as error:
+            log.exception("Claude API error")
+            return Reply(f"Claude returned an error ({error.status_code}): {error.message}")
+        except anthropic.APIConnectionError:
+            return Reply("I couldn't reach Claude. Check the server's internet connection.")
+        except Exception:
+            log.exception("Could not answer")
+            return Reply("Something went wrong on my side. The server log has the details.")
+        finally:
+            indicator.cancel()
+
+    async def answer(self, bot, text: str, attachment: dict | None = None, name: str = "") -> None:
         async with self.lock:
-            indicator = asyncio.create_task(typing())
-            try:
-                reply = await self.brain.ask(text, attachment, name)
-            except anthropic.AuthenticationError:
-                reply = Reply("The Claude API key is missing or wrong. Check ANTHROPIC_API_KEY.")
-            except anthropic.RateLimitError:
-                reply = Reply("Claude is rate limited right now. Try again in a minute.")
-            except anthropic.APIStatusError as error:
-                log.exception("Claude API error")
-                reply = Reply(f"Claude returned an error ({error.status_code}): {error.message}")
-            except anthropic.APIConnectionError:
-                reply = Reply("I couldn't reach Claude. Check the server's internet connection.")
-            except Exception:
-                log.exception("Could not answer")
-                reply = Reply("Something went wrong on my side. The server log has the details.")
-            finally:
-                indicator.cancel()
+            question = self.brain.ask(text, attachment, name)
+            reply = await self.think(bot, question, self.config.owner_id)
             await self.say(bot, reply.text)
             for draft_id in reply.drafts:
                 await self.show_draft(bot, draft_id)
@@ -373,6 +381,9 @@ class Assistant:
         if msg.migrate_from_chat_id:
             self.store.migrate_chat(str(msg.migrate_from_chat_id), chat_id, msg.chat.title)
             return
+        for_me = bool(update.message) and self.is_for_me(msg, context.bot)
+        if for_me:  # the owner calling me connects the group, in case I missed being added
+            self.store.save_chat(chat_id, "telegram", msg.chat.title)
         if not self.store.is_active(chat_id):
             return
         topic = self.topic_name(msg)
@@ -384,6 +395,37 @@ class Assistant:
             self.store.add_messages(chat_id, [row])
             if self.config.relay_url and update.message:  # new messages only, not edits
                 context.application.create_task(self.relay(msg, text))
+        if for_me:
+            context.application.create_task(self.answer_in_group(msg, topic, context.bot))
+
+    def is_for_me(self, msg: Message, bot) -> bool:
+        """Whether the owner mentioned the bot in a group, or replied to it."""
+        if not msg.from_user or msg.from_user.id != self.config.owner_id or msg.sender_chat:
+            return False
+        mentions = msg.parse_entities(["mention"]) | msg.parse_caption_entities(["mention"])
+        if any(name.casefold() == f"@{bot.username}".casefold() for name in mentions.values()):
+            return True
+        quoted = msg.reply_to_message
+        return bool(quoted and quoted.from_user and quoted.from_user.id == bot.id)
+
+    async def answer_in_group(self, msg: Message, topic: str, bot) -> None:
+        chat_id = str(msg.chat.id)
+        question = describe(msg)
+        if topic:
+            question = f"(Asked in the topic {topic})\n{question}"
+        thread_id = msg.message_thread_id if msg.is_topic_message else None
+        reply = await self.think(bot, self.brain.ask_in_group(chat_id, question), msg.chat.id, thread_id)
+        for part in split_text(reply.text):
+            sent = await bot.send_message(
+                msg.chat.id,
+                part,
+                message_thread_id=thread_id,
+                reply_parameters=ReplyParameters(msg.message_id, allow_sending_without_reply=True),
+            )
+            text = f"[topic: {topic}] {part}" if topic else part
+            self.store.add_messages(
+                chat_id, [(str(sent.message_id), int(sent.date.timestamp()), "Assistant", text)]
+            )
 
     def topic_name(self, msg: Message) -> str:
         """The forum topic a message is in, learned from Telegram's own topic notices."""
@@ -395,8 +437,11 @@ class Assistant:
             self.store.save_topic(chat_id, thread, change.name)
         if name := self.store.topic(chat_id, thread):
             return name
-        root = msg.reply_to_message
-        return root.forum_topic_created.name if root and root.forum_topic_created else ""
+        root = msg.reply_to_message  # an ordinary message in a topic carries the topic's notice
+        if not root or not root.forum_topic_created:
+            return ""
+        self.store.save_topic(chat_id, thread, root.forum_topic_created.name)
+        return root.forum_topic_created.name
 
     async def relay(self, msg: Message, text: str) -> None:
         """Send a copy of a group message to another service, in Telegram's own field names."""

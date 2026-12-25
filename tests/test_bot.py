@@ -309,3 +309,46 @@ async def test_pairing_needs_the_code(tmp_path, monkeypatch):
         count = len(telegram.calls)
         await bot.message("123456", {**PRIVATE, "id": 3}, {**OTHER, "id": 3})
         assert store.owner() == 1 and len(telegram.calls) == count
+
+
+async def test_owner_gets_answers_inside_a_topic_from_that_group_only(bot):
+    await bot.join(OWNER)
+    bot.store.save_chat("whatsapp:x", "whatsapp", "Private")
+    bot.store.add_messages("whatsapp:x", [("1", int(time.time()), "Someone", "private secret")])
+    bot.store.save_topic("-100", 7, "Log")
+    topic = {"is_topic_message": True, "message_thread_id": 7}
+    await bot.message("concrete is late", chat=GROUP, sender=OTHER, **topic)
+
+    async def ask(sender):
+        mention = [{"type": "mention", "offset": 0, "length": 9}]
+        await bot.message("@Test_bot what is late?", chat=GROUP, sender=sender, entities=mention, **topic)
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if bot.telegram.sent(-100):
+                return
+
+    bot.claude.script = [call("read_messages", chat_id="whatsapp:x"), say("Concrete.")]
+    await ask(OTHER)
+    assert not bot.claude.requests
+    await ask(OWNER)
+    first, second = (request for request, _ in bot.claude.requests)
+    assert [tool["name"] for tool in first["tools"]] == ["read_messages"]
+    assert "concrete is late" in json.dumps(second)
+    assert "private secret" not in json.dumps(second)
+    sent = [p for n, p in bot.telegram.calls if n == "sendMessage" and p["chat_id"] == -100]
+    assert [(p["text"], p["message_thread_id"]) for p in sent] == [("Concrete.", 7)]
+    assert bot.store.history() == []
+
+
+async def test_owner_mention_connects_a_group_the_bot_missed_joining(bot):
+    await bot.message("hello", chat=GROUP, sender=OTHER)
+    assert not bot.store.is_active("-100")
+    bot.claude.script = [say("Hi.")]
+    mention = [{"type": "mention", "offset": 0, "length": 9}]
+    await bot.message("@test_bot hi", chat=GROUP, entities=mention)
+    assert bot.store.is_active("-100")
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if bot.telegram.sent(-100):
+            break
+    assert bot.telegram.sent(-100) == ["Hi."]

@@ -37,7 +37,8 @@ Run only one copy at a time; Telegram refuses a second one.
 ## Privacy and safety
 
 - The bot ignores everyone but its owner, and leaves groups that anyone else adds it to.
-- It never posts on its own. A draft goes out only when you tap **Send**.
+- It posts in a group only when you mention it there, reply to it there, or tap **Send** on a draft.
+- An answer in a group uses that group's messages only, never your other chats, tasks or private conversation.
 - Messages are stored unencrypted in `data/assistant.db` on your machine. Back that file up and
   protect it. `/forget <chat name>` deletes a chat's messages.
 - When you ask something, the messages needed to answer it go to the Claude API. The default model
