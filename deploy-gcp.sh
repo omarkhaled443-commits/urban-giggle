@@ -1,7 +1,7 @@
 #!/bin/bash
 # Creates a small Google Cloud server and sets up the bot on it. Run it in Google Cloud Shell:
 #   ./deploy-gcp.sh PROJECT_ID
-# Safe to run again: it reuses the server if it already exists.
+# Safe to run again: it reuses the server, and rejoins a setup that is still running.
 set -euo pipefail
 PROJECT=${1:?Usage: ./deploy-gcp.sh PROJECT_ID}
 ZONE=${ZONE:-us-central1-a}
@@ -31,15 +31,12 @@ for try in $(seq 20); do
   sleep 6
 done
 
-# The server has 1 GB of memory, so add swap before building.
+# The setup runs in tmux on the server, so it carries on if this connection drops.
+# Running this script again rejoins it where it is.
 gcloud compute ssh "${target[@]}" --quiet --command="set -e
-if [ ! -f /swapfile ]; then
-  sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
-  sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
-  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
-fi
-command -v docker >/dev/null || curl -fsSL https://get.docker.com | sudo sh
+command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -qy -o DPkg::Lock::Timeout=600 tmux; }
 [ -d urban-giggle ] || git clone -q $REPO
-cd urban-giggle && git pull -q"
+git -C urban-giggle pull -q"
 
-gcloud compute ssh "${target[@]}" --quiet --command="cd urban-giggle && sudo ./setup.sh" -- -t
+gcloud compute ssh "${target[@]}" --quiet \
+  --command="tmux new-session -A -s setup ./urban-giggle/server-setup.sh" -- -t
