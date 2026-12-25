@@ -51,6 +51,13 @@ class Store:
 
     # --- owner ---
 
+    def relay_url(self) -> str:
+        row = self.db.execute("SELECT value FROM settings WHERE name = 'relay_url'").fetchone()
+        return row["value"] if row else ""
+
+    def set_relay_url(self, url: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES ('relay_url', ?)", (url,))
+
     def owner(self) -> int | None:
         row = self.db.execute("SELECT value FROM settings WHERE name = 'owner'").fetchone()
         return int(row["value"]) if row else None

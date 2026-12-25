@@ -56,4 +56,5 @@ need no keys.
 `./update.sh DAILY_DIGEST=08:00` changes a setting in `.env` and restarts the bot with the latest code.
 
 Telegram delivers a bot's messages to one receiver only. To let another service see them too, set `RELAY_URL`
-to a webhook: the bot sends it a copy of every new message from the groups it is active in.
+to a webhook: the bot sends it a copy of every new message from the groups it is active in. Sending the bot
+`/relay https://...` does the same from Telegram. `./go` updates the bot with the daily digest at 08:00.

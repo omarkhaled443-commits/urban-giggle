@@ -352,3 +352,12 @@ async def test_owner_mention_connects_a_group_the_bot_missed_joining(bot):
         if bot.telegram.sent(-100):
             break
     assert bot.telegram.sent(-100) == ["Hi."]
+
+
+async def test_owner_sets_the_relay_from_telegram(bot):
+    await bot.message("/relay nonsense")
+    assert not bot.assistant.relay_url
+    await bot.message("/relay https://hook.test/x", sender=OTHER, chat={**PRIVATE, "id": 2})
+    assert not bot.assistant.relay_url
+    await bot.message("/relay https://hook.test/x")
+    assert bot.assistant.relay_url == bot.store.relay_url() == "https://hook.test/x"

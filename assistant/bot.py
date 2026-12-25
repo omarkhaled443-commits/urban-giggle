@@ -102,6 +102,10 @@ class Assistant:
         self.brain = brain
         self.lock = asyncio.Lock()  # one question at a time, so the conversation stays in order
 
+    @property
+    def relay_url(self) -> str:
+        return self.store.relay_url() or self.config.relay_url
+
     # --- talking to the owner ---
 
     async def say(self, bot, text: str, **kwargs) -> None:
@@ -338,6 +342,17 @@ class Assistant:
             note = " I'm still in the group and will keep reading. Remove me from it to stop."
         await self.say(context.bot, f"Deleted {count} messages from {chat['title']}.{note}")
 
+    async def on_relay(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Set the webhook that gets a copy of group messages, for when .env is hard to reach."""
+        url = context.args[0] if len(context.args) == 1 else ""
+        if url != "off" and not url.startswith("https://"):
+            await self.say(context.bot, "Send /relay and the webhook's https:// address, or /relay off.")
+            return
+        url = "" if url == "off" else url
+        self.store.set_relay_url(url)
+        state = "on" if self.relay_url else "off"
+        await self.say(context.bot, f"Copying group messages to the webhook is {state}.")
+
     # --- groups ---
 
     async def on_membership(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -393,7 +408,7 @@ class Assistant:
             self.store.save_chat(chat_id, "telegram", msg.chat.title)  # follows renames
             row = (str(msg.message_id), int(msg.date.timestamp()), sender_name(msg), text)
             self.store.add_messages(chat_id, [row])
-            if self.config.relay_url and update.message:  # new messages only, not edits
+            if self.relay_url and update.message:  # new messages only, not edits
                 context.application.create_task(self.relay(msg, text))
         if for_me:
             context.application.create_task(self.answer_in_group(msg, topic, context.bot))
@@ -449,7 +464,7 @@ class Assistant:
         for wait in (2, 10, 60, 0):
             try:
                 async with httpx.AsyncClient(timeout=20) as client:
-                    (await client.post(self.config.relay_url, json=body)).raise_for_status()
+                    (await client.post(self.relay_url, json=body)).raise_for_status()
                 return
             except httpx.HTTPError as error:
                 log.warning("Relay failed: %s", type(error).__name__)  # the URL is private
@@ -474,7 +489,7 @@ class Assistant:
         commands = {
             "start": self.on_start, "help": self.on_start, "chats": self.on_chats,
             "digest": self.on_digest, "tasks": self.on_tasks, "new": self.on_new,
-            "forget": self.on_forget,
+            "forget": self.on_forget, "relay": self.on_relay,
         }  # fmt: skip
         # block=False: a slow answer must not hold up recording the groups.
         for name, handler in commands.items():
