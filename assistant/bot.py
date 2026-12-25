@@ -39,6 +39,8 @@ from .store import FORWARDED, Store, normalise
 
 log = logging.getLogger(__name__)
 
+GOOGLE_SCRIPT = "https://script.google.com/macros/"
+WEBHOOKS = (GOOGLE_SCRIPT, "https://hooks.zapier.com/hooks/catch/")
 MAX_DOWNLOAD = 20 * 1024 * 1024  # Telegram's limit for bots
 
 HELP = """\
@@ -205,7 +207,7 @@ class Assistant:
         if words and words[0] == "/relay":
             await self.set_relay(context.bot, words[1:])
             return
-        if len(words) == 1 and words[0].startswith("https://hooks.zapier.com/hooks/catch/"):
+        if len(words) == 1 and words[0].startswith(WEBHOOKS):
             await self.set_relay(context.bot, words)
             return
         document = msg.document
@@ -360,6 +362,16 @@ class Assistant:
             await self.say(bot, "Send /relay and the webhook's https:// address, or /relay off.")
             return
         url = "" if url == "off" else url
+        if url.startswith(GOOGLE_SCRIPT):
+            try:
+                await self.post(url, {"ping": True})
+            except httpx.HTTPError:
+                await self.say(
+                    bot,
+                    "That Google script didn't answer as expected, so nothing was changed. Check that the "
+                    "link ends in /exec and that the script is deployed with access for Anyone.",
+                )
+                return
         self.store.set_relay_url(url)
         state = "on" if self.relay_url else "off"
         await self.say(bot, f"Copying group messages to the webhook is {state}.")
@@ -469,13 +481,20 @@ class Assistant:
         self.store.save_topic(chat_id, thread, root.forum_topic_created.name)
         return root.forum_topic_created.name
 
+    @staticmethod
+    async def post(url: str, body: dict) -> None:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            answer = (await client.post(url, json=body)).raise_for_status()
+        # Google reports a script's errors as ordinary pages, so only its own "ok" counts.
+        if url.startswith(GOOGLE_SCRIPT) and answer.text != "ok":
+            raise httpx.HTTPError("The Google script did not confirm")
+
     async def relay(self, msg: Message, text: str) -> None:
         """Send a copy of a group message to another service, in Telegram's own field names."""
         body = {**msg.to_dict(), "text": text, "date": msg.date.isoformat()}
         for wait in (2, 10, 60, 0):
             try:
-                async with httpx.AsyncClient(timeout=20) as client:
-                    (await client.post(self.relay_url, json=body)).raise_for_status()
+                await self.post(self.relay_url, body)
                 return
             except httpx.HTTPError as error:
                 log.warning("Relay failed: %s", type(error).__name__)  # the URL is private

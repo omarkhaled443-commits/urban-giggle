@@ -58,3 +58,14 @@ need no keys.
 Telegram delivers a bot's messages to one receiver only. To let another service see them too, set `RELAY_URL`
 to a webhook: the bot sends it a copy of every new message from the groups it is active in. Sending the bot
 `/relay https://...` does the same from Telegram. `./go` updates the bot with the daily digest at 08:00.
+
+### Logging to a Google Sheet
+
+`tools/sheet_logger.gs` lets the bot log group messages in a Google Sheet, with no other service in between.
+The sheet needs a tab named `Inbox` with a header row; the script lists the columns.
+
+1. In the sheet, open **Extensions > Apps Script**, replace the code with `tools/sheet_logger.gs` and save.
+2. **Deploy > New deployment > Web app**. Execute as **Me**, access for **Anyone**. Approve the permissions.
+3. Send the bot the link that ends in `/exec`, in your private chat. It checks the link and confirms.
+
+Anyone who has the link can add rows to the sheet, so keep it private.

@@ -372,3 +372,20 @@ async def test_owner_sets_the_relay_from_telegram(bot):
         })  # fmt: skip
         assert bot.assistant.relay_url == hook
     assert not bot.claude.requests
+
+
+async def test_google_script_must_confirm(bot, monkeypatch):
+    link, answers = "https://script.google.com/macros/s/x/exec", ["<html>Error</html>", "ok"]
+
+    def google(request):
+        if request.url.host == "script.google.com":
+            return httpx.Response(302, headers={"location": "https://script.googleusercontent.com/r"})
+        return httpx.Response(200, text=answers.pop(0))
+
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(google)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**kw, transport=transport))
+    await bot.message(link)
+    assert not bot.assistant.relay_url
+    await bot.message(link)
+    assert bot.assistant.relay_url == link
