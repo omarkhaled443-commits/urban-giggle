@@ -3,9 +3,9 @@
 Runs inside the bot's container, next to the running bot:
   sudo docker compose exec -T assistant python - CHAT_ID [options] < tools/make_topics.py
   --reuse 3=25          turn existing topic 25 into new topic number 3, keeping its messages
-  --old 10=Site_Works   an existing topic and its name, so the assistant knows it
+  --old '10=Site:523'   an earlier topic, its name and icon id; put back if it was deleted
   --delete-old          delete the topics given with --old, and all their messages
-Safe to run again: finished steps are skipped.
+Safe to run again: topics that are still there are kept. Messages in a deleted topic cannot be restored.
 """
 
 import argparse
@@ -14,7 +14,7 @@ import json
 import os
 
 from telegram import Bot
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 
 from assistant.store import Store
 
@@ -29,8 +29,35 @@ TOPICS = [
 ]
 
 
+async def ensure(bot: Bot, chat_id: int, thread: int | None, name: str, icon: str = "") -> tuple[int, str]:
+    """Give the topic this name, or create it if it is new or was deleted."""
+    if thread:
+        try:
+            await bot.edit_forum_topic(chat_id, thread, name=name)
+            return thread, "Kept"
+        except TelegramError as error:
+            reason = error.message.lower().replace("_", " ")
+            if "not modified" in reason:
+                return thread, "Kept"
+            if not any(sign in reason for sign in ("id invalid", "not found", "topic deleted")):
+                raise
+    try:
+        topic = await bot.create_forum_topic(chat_id, name, icon_custom_emoji_id=icon or None)
+    except BadRequest:
+        if not icon:
+            raise
+        topic = await bot.create_forum_topic(chat_id, name)  # bots may not use every icon
+    return topic.message_thread_id, "Created"
+
+
 async def make(
-    bot: Bot, store: Store, record: str, chat_id: int, reuse: dict[int, int], old: dict[int, str], delete_old: bool
+    bot: Bot,
+    store: Store,
+    record: str,
+    chat_id: int,
+    reuse: dict[int, int],
+    old: dict[int, tuple[str, str]],
+    delete_old: bool,
 ) -> bool:
     chat = await bot.get_chat(chat_id)
     print(f"Group: {chat.title}")
@@ -55,34 +82,27 @@ async def make(
             json.dump(finished, file)
 
     ok = True
-    # Telegram lists the latest topic first, so go backwards to end with number 1 on top.
-    for number, name in reversed(list(enumerate(TOPICS, 1))):
-        existing = reuse.get(number)
-        if name in finished:
-            print(f"  Already done: {name}")
-            continue
-        if existing:
+    for thread, (name, icon) in old.items():
+        key = f"old {thread}"
+        current = finished.get(key, thread)
+        if delete_old:
             try:
-                await bot.edit_forum_topic(chat_id, existing, name=name)
-                thread, verb = existing, "Renamed to"
-            except TelegramError:  # deleted since
-                thread, verb = (await bot.create_forum_topic(chat_id, name)).message_thread_id, "Created"
-        else:
-            thread, verb = (await bot.create_forum_topic(chat_id, name)).message_thread_id, "Created"
-        note(name, thread)
-        store.save_topic(str(chat_id), thread, name)
-        print(f"  {verb}: {name}")
-    for thread, name in old.items():
-        if not delete_old:
-            store.save_topic(str(chat_id), thread, name)
-        elif f"deleted {thread}" not in finished:
-            try:
-                await bot.delete_forum_topic(chat_id, thread)
-                note(f"deleted {thread}", thread)
+                await bot.delete_forum_topic(chat_id, current)
                 print(f"  Deleted: {name}")
             except TelegramError as error:
                 ok = False
                 print(f"  Could not delete {name}: {error.message}")
+            continue
+        current, verb = await ensure(bot, chat_id, current, name, icon)
+        note(key, current)
+        store.save_topic(str(chat_id), current, name)
+        print(f"  {'Put back' if verb == 'Created' else verb}: {name}")
+    # Telegram lists the latest topic first, so go backwards to end with number 1 on top.
+    for number, name in reversed(list(enumerate(TOPICS, 1))):
+        thread, verb = await ensure(bot, chat_id, finished.get(name) or reuse.get(number), name)
+        note(name, thread)
+        store.save_topic(str(chat_id), thread, name)
+        print(f"  {verb}: {name}")
     return ok
 
 
@@ -94,7 +114,11 @@ async def main() -> None:
     parser.add_argument("--delete-old", action="store_true")
     args = parser.parse_args()
     reuse = {int(number): int(thread) for number, thread in (pair.split("=") for pair in args.reuse)}
-    old = {int(thread): name.replace("_", " ") for thread, name in (pair.split("=") for pair in args.old)}
+    old = {}
+    for pair in args.old:
+        thread, _, rest = pair.partition("=")
+        name, _, icon = rest.partition(":")
+        old[int(thread)] = (name, icon)
     store = Store(os.environ.get("DB_PATH") or "data/assistant.db")
     async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
         done = await make(bot, store, "data/topics.json", args.chat_id, reuse, old, args.delete_old)
