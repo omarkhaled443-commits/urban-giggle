@@ -22,12 +22,14 @@ You need a computer or small server that stays on, with Docker.
    can't see normal group messages. Do it before adding the bot to any group.
 3. Create an API key in the [Claude Console](https://platform.claude.com). Usage is billed there,
    separately from a claude.ai plan. Set a monthly spend limit while you are there.
-4. Run `cp .env.example .env` and fill in the token and the key.
-5. Run `docker compose up -d --build` and message your bot. It replies with your Telegram ID.
-6. Put that in `.env` as `OWNER_ID`, then run `docker compose up -d` again.
-7. Send `/help` to the bot.
+4. On the machine that will host the bot, download this repository and run `./setup.sh`. It checks
+   both keys, finds your Telegram ID, writes `.env` and starts the bot.
+5. Send `/help` to the bot.
 
-Without Docker (Python 3.12 or later): `pip install -r requirements.txt`, then `python -m assistant`.
+To change a setting later, edit `.env` and run `docker compose up -d`.
+
+Without Docker (Python 3.12 or later): `pip install -r requirements.txt`, `python -m assistant.setup`,
+then `python -m assistant`.
 Run only one copy at a time; Telegram refuses a second one.
 
 ## Privacy and safety
