@@ -26,7 +26,8 @@ async def ask_token() -> tuple[str, Bot]:
             print(f"  OK: @{bot.username}")
             return token, bot
         except TelegramError as error:
-            print(f"  Telegram did not accept it: {error.message}")
+            reason = error.message.replace(token, "[hidden]") if token else "nothing was pasted"
+            print(f"  Telegram did not accept it: {reason}")
 
 
 def ask_key(model: str) -> str:
