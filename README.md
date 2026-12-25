@@ -1,0 +1,47 @@
+# Telegram personal assistant
+
+A private Telegram bot, powered by Claude, that reads the chats you connect and answers only you.
+Ask it things like "what did the team agree on this week?" or "remind me Sunday at 9 to follow up".
+
+| Source | How it gets in | Limits |
+|---|---|---|
+| Telegram groups | Add the bot to the group | Only messages sent after it joins |
+| WhatsApp chats | Export chat, Without media, and send the file to the bot | A snapshot. Send a newer export to update it; only new messages are added |
+| Anything else | Forward messages to the bot | |
+| Photos and PDFs | Send one with a question, or reply to one | 20 MB; not kept after the answer |
+
+It also keeps tasks with reminders, writes a digest (`/digest`, or daily), and drafts messages to
+your Telegram groups. It can't listen to voice notes, and it can't send anything to WhatsApp.
+
+## Set up
+
+You need a computer or small server that stays on, with Docker.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
+2. Still in BotFather, send `/setprivacy`, choose your bot, then **Disable**. Without this the bot
+   can't see normal group messages. Do it before adding the bot to any group.
+3. Create an API key in the [Claude Console](https://platform.claude.com). Usage is billed there,
+   separately from a claude.ai plan. Set a monthly spend limit while you are there.
+4. Run `cp .env.example .env` and fill in the token and the key.
+5. Run `docker compose up -d --build` and message your bot. It replies with your Telegram ID.
+6. Put that in `.env` as `OWNER_ID`, then run `docker compose up -d` again.
+7. Send `/help` to the bot.
+
+Without Docker (Python 3.12 or later): `pip install -r requirements.txt`, then `python -m assistant`.
+Run only one copy at a time; Telegram refuses a second one.
+
+## Privacy and safety
+
+- The bot ignores everyone but `OWNER_ID`, and leaves groups that anyone else adds it to.
+- It never posts on its own. A draft goes out only when you tap **Send**.
+- Messages are stored unencrypted in `data/assistant.db` on your machine. Back that file up and
+  protect it. `/forget <chat name>` deletes a chat's messages.
+- When you ask something, the messages needed to answer it go to the Claude API. The default model
+  requires Anthropic to retain API data for 30 days.
+- Group members see the bot in the member list, but it doesn't announce that it records. For groups
+  with clients or consultants, check your confidentiality obligations and tell people first.
+
+## Develop
+
+`pip install -r requirements-dev.txt`, then `pytest`. The tests fake Telegram and Claude, so they
+need no keys.

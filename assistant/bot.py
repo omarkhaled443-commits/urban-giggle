@@ -1,0 +1,444 @@
+"""Telegram side: who may talk to the bot, what gets stored, and sending approved drafts."""
+
+import asyncio
+import base64
+import contextlib
+import logging
+
+import anthropic
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    MessageOriginChannel,
+    MessageOriginChat,
+    MessageOriginHiddenUser,
+    Update,
+)
+from telegram.constants import ChatAction, ChatMemberStatus
+from telegram.error import TelegramError, TimedOut
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ChatMemberHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from . import whatsapp
+from .brain import DIGEST, Brain, Reply
+from .config import Config, load
+from .store import FORWARDED, Store
+
+log = logging.getLogger(__name__)
+
+MAX_DOWNLOAD = 20 * 1024 * 1024  # Telegram's limit for bots
+
+HELP = """\
+I'm your personal assistant. Ask me anything in plain words, in Arabic or English.
+
+Connect chats:
+- Telegram group: add me to it. I read messages from then on.
+- WhatsApp: open the chat, choose Export chat, Without media, and send me the file. \
+Send a newer export any time; only new messages are added.
+- Anything else: forward messages to me.
+
+Send me a photo or a PDF with a question about it, or reply to one with your question.
+
+/chats - connected chats
+/digest - what needs you from the last 24 hours
+/tasks - open tasks and reminders
+/new - start a fresh conversation
+/forget - delete a chat's stored messages"""
+
+
+def sender_name(msg: Message) -> str:
+    if msg.sender_chat:  # anonymous admin or linked channel
+        return msg.sender_chat.title or "Unknown"
+    return msg.from_user.full_name if msg.from_user else "Unknown"
+
+
+def describe(msg: Message) -> str:
+    """A message as text, with a label for anything that isn't text."""
+    parts = []
+    if msg.reply_to_message and (quoted := msg.reply_to_message.text or msg.reply_to_message.caption):
+        parts.append(f'[reply to {sender_name(msg.reply_to_message)}: "{quoted[:100]}"]')
+    if msg.document:
+        parts.append(f"[file: {msg.document.file_name or 'unnamed'}]")
+    for kind in ("photo", "video", "voice", "audio", "video_note", "sticker", "location", "contact"):
+        if getattr(msg, kind):
+            parts.append(f"[{kind.replace('_', ' ')}]")
+    if msg.poll:
+        options = ", ".join(option.text for option in msg.poll.options)
+        parts.append(f"[poll: {msg.poll.question} ({options})]")
+    if body := msg.text or msg.caption:
+        parts.append(body)
+    return " ".join(parts)
+
+
+def split_text(text: str, size: int = 4000) -> list[str]:
+    """Cut a long reply into Telegram-sized messages, at line breaks where possible."""
+    parts = []
+    while len(text) > size:
+        cut = text.rfind("\n", size // 2, size)
+        cut = cut if cut > 0 else size
+        parts.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    return [*parts, text] if text.strip() else parts
+
+
+class Assistant:
+    def __init__(self, config: Config, store: Store, brain: Brain):
+        self.config = config
+        self.store = store
+        self.brain = brain
+        self.lock = asyncio.Lock()  # one question at a time, so the conversation stays in order
+
+    # --- talking to the owner ---
+
+    async def say(self, bot, text: str, **kwargs) -> None:
+        for part in split_text(text):
+            await bot.send_message(self.config.owner_id, part, **kwargs)
+
+    async def answer(self, bot, text: str, attachment: dict | None = None, name: str = "") -> None:
+        async def typing():
+            while True:
+                with contextlib.suppress(TelegramError):
+                    await bot.send_chat_action(self.config.owner_id, ChatAction.TYPING)
+                await asyncio.sleep(4)
+
+        async with self.lock:
+            indicator = asyncio.create_task(typing())
+            try:
+                reply = await self.brain.ask(text, attachment, name)
+            except anthropic.AuthenticationError:
+                reply = Reply("The Claude API key is missing or wrong. Check ANTHROPIC_API_KEY.")
+            except anthropic.RateLimitError:
+                reply = Reply("Claude is rate limited right now. Try again in a minute.")
+            except anthropic.APIStatusError as error:
+                log.exception("Claude API error")
+                reply = Reply(f"Claude returned an error ({error.status_code}): {error.message}")
+            except anthropic.APIConnectionError:
+                reply = Reply("I couldn't reach Claude. Check the server's internet connection.")
+            except Exception:
+                log.exception("Could not answer")
+                reply = Reply("Something went wrong on my side. The server log has the details.")
+            finally:
+                indicator.cancel()
+            await self.say(bot, reply.text)
+            for draft_id in reply.drafts:
+                await self.show_draft(bot, draft_id)
+
+    async def show_draft(self, bot, draft_id: int) -> None:
+        draft = self.store.draft(draft_id)
+        title = self.store.chat(draft["chat_id"])["title"]
+        buttons = InlineKeyboardMarkup.from_row(
+            [
+                InlineKeyboardButton("Send", callback_data=f"send:{draft_id}"),
+                InlineKeyboardButton("Discard", callback_data=f"discard:{draft_id}"),
+            ]
+        )
+        await bot.send_message(
+            self.config.owner_id, f"Draft to {title}:\n\n{draft['text']}", reply_markup=buttons
+        )
+
+    async def on_draft_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if query.from_user.id != self.config.owner_id:
+            await query.answer()
+            return
+        action, _, number = query.data.partition(":")
+        draft = self.store.draft(int(number))
+        if not draft or not self.store.move_draft(
+            draft["id"], "pending", "sent" if action == "send" else "discarded"
+        ):
+            await query.answer("Already handled.")
+            return
+        await query.answer()
+        chat = self.store.chat(draft["chat_id"])
+        title = chat["title"] if chat else "a removed chat"
+        if action == "discard":
+            await query.edit_message_text(f"Discarded draft to {title}:\n\n{draft['text']}")
+            return
+        try:
+            sent = await context.bot.send_message(int(draft["chat_id"]), draft["text"])
+        except TimedOut:  # it may have arrived, so don't offer a second Send
+            await query.edit_message_text(
+                f"No confirmation from Telegram. Check {title} before resending:\n\n{draft['text']}"
+            )
+            return
+        except TelegramError as error:
+            self.store.move_draft(draft["id"], "sent", "pending")
+            await self.say(context.bot, f"Not sent to {title}: {error.message}. You can tap Send again.")
+            return
+        self.store.add_messages(
+            draft["chat_id"],
+            [(str(sent.message_id), int(sent.date.timestamp()), "Owner (via assistant)", draft["text"])],
+        )
+        await query.edit_message_text(f"Sent to {title}:\n\n{draft['text']}")
+
+    # --- messages from the owner ---
+
+    async def on_owner_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.message
+        text = msg.text or msg.caption or ""
+        document = msg.document
+        if document and (document.file_name or "").lower().endswith((".txt", ".zip")):
+            await self.import_whatsapp(msg, context)
+            return
+        # Comments typed while forwarding arrive before the forwarded messages do.
+        await asyncio.sleep(1)
+
+        quoted = msg.reply_to_message
+        source = next((m for m in (msg, quoted) if m and (m.photo or m.document)), None)
+        attachment, name = None, ""
+        if source:
+            try:
+                attachment, name = await self.load_attachment(source)
+            except ValueError as error:
+                await self.say(context.bot, str(error))
+                return
+            except TelegramError as error:
+                await self.say(context.bot, f"I couldn't download that file: {error.message}")
+                return
+        elif not text:
+            await self.say(
+                context.bot,
+                "I can read text, photos and PDFs. I can't listen to voice notes or watch videos.",
+            )
+            return
+        if quoted and (body := quoted.text or quoted.caption):
+            text = f'(Replying to: "{body[:3000]}")\n{text}'
+        await self.answer(context.bot, text or "What is this, and what matters in it?", attachment, name)
+
+    async def load_attachment(self, msg: Message) -> tuple[dict, str]:
+        """The photo or PDF in a message, as a content block for Claude."""
+        if msg.photo:
+            item, kind, media, name = msg.photo[-1], "image", "image/jpeg", "a photo"
+        else:
+            item, media = msg.document, msg.document.mime_type or ""
+            name = msg.document.file_name or "a file"
+            if media == "application/pdf":
+                kind = "document"
+            elif media in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+                kind = "image"
+            else:
+                raise ValueError("I can read photos, PDFs and WhatsApp exports (.txt or .zip) only.")
+        if (item.file_size or 0) > MAX_DOWNLOAD:
+            raise ValueError("That file is over 20 MB, the most Telegram lets a bot download.")
+        data = await (await item.get_file()).download_as_bytearray()
+        encoded = base64.standard_b64encode(bytes(data)).decode()
+        return {"type": kind, "source": {"type": "base64", "media_type": media, "data": encoded}}, name
+
+    async def import_whatsapp(self, msg: Message, context: ContextTypes.DEFAULT_TYPE) -> None:
+        document = msg.document
+        if (document.file_size or 0) > MAX_DOWNLOAD:
+            await self.say(context.bot, "That file is over 20 MB. Export the chat again without media.")
+            return
+        try:
+            data = bytes(await (await document.get_file()).download_as_bytearray())
+            rows = await asyncio.to_thread(lambda: whatsapp.parse(whatsapp.read_file(data), self.config.tz))
+        except whatsapp.NotAnExport as error:
+            await self.say(context.bot, str(error))
+            return
+        except TelegramError as error:
+            await self.say(context.bot, f"I couldn't download that file: {error.message}")
+            return
+        # A caption names the chat, for files that lost their original name.
+        title = (msg.caption or "").strip() or whatsapp.chat_title(document.file_name)
+        chat_id = f"whatsapp:{title.casefold()}"
+        self.store.save_chat(chat_id, "whatsapp", title)
+        added = self.store.add_messages(chat_id, rows)
+        times = [row[1] for row in rows]
+        await self.say(
+            context.bot,
+            f'WhatsApp chat "{title}": {added} new messages added, {len(rows)} in the file.\n'
+            f"It covers {self.brain.local(min(times))} to {self.brain.local(max(times))} "
+            "(day/month order is worked out from the file, so check these dates).",
+        )
+
+    async def on_forward(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.message
+        origin = msg.forward_origin
+        if isinstance(origin, MessageOriginHiddenUser):
+            sender = origin.sender_user_name
+        elif isinstance(origin, MessageOriginChat):
+            sender = origin.sender_chat.effective_name
+        elif isinstance(origin, MessageOriginChannel):
+            sender = origin.chat.effective_name
+        else:
+            sender = origin.sender_user.full_name
+        self.store.save_chat(FORWARDED, "forwarded", "Forwarded to assistant")
+        self.store.add_messages(
+            FORWARDED,
+            [(str(msg.message_id), int(origin.date.timestamp()), sender or "Unknown", describe(msg))],
+        )
+        # Several forwards arrive one by one: confirm once, after the last.
+        for job in context.job_queue.get_jobs_by_name("forwarded"):
+            job.schedule_removal()
+        count = context.bot_data["forwarded"] = context.bot_data.get("forwarded", 0) + 1
+        context.job_queue.run_once(self.confirm_forwards, 3, name="forwarded", data=count)
+
+    async def confirm_forwards(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        context.bot_data["forwarded"] = 0
+        await self.say(context.bot, f"Saved {context.job.data} forwarded. Ask me about them any time.")
+
+    # --- commands ---
+
+    async def on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.say(context.bot, HELP)
+
+    async def on_chats(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        lines = [
+            f"- {c['title']} ({c['source']}, {c['count']} messages"
+            + (f", last {self.brain.local(c['last'])}" if c["count"] else "")
+            + ("" if c["active"] else ", disconnected")
+            + ")"
+            for c in self.store.chats()
+        ]
+        await self.say(context.bot, "\n".join(lines) or "No chats yet. See /help for how to connect one.")
+
+    async def on_digest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.answer(context.bot, DIGEST)
+
+    async def on_tasks(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.say(context.bot, self.brain.task_list() or "No open tasks.")
+
+    async def on_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        async with self.lock:
+            self.store.clear_history()
+        await self.say(context.bot, "Fresh start. Your chats and tasks are still here.")
+
+    async def on_forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        title = " ".join(context.args).casefold()
+        matches = [c for c in self.store.chats() if c["title"].casefold() == title]
+        if len(matches) != 1:
+            problem = "Several chats have that name." if matches else "Send /forget and the exact chat name."
+            names = "\n".join(f"- {c['title']}" for c in self.store.chats())
+            await self.say(context.bot, f"{problem}\n{names}")
+            return
+        chat = matches[0]
+        count = self.store.forget_chat(chat["id"])
+        note = ""
+        if chat["source"] == "telegram" and chat["active"]:
+            note = " I'm still in the group and will keep reading. Remove me from it to stop."
+        await self.say(context.bot, f"Deleted {count} messages from {chat['title']}.{note}")
+
+    # --- groups ---
+
+    async def on_membership(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        change = update.my_chat_member
+        chat_id = str(change.chat.id)
+        present = (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.RESTRICTED)
+        if change.new_chat_member.status not in present:
+            if self.store.is_active(chat_id):
+                self.store.deactivate_chat(chat_id)
+                await self.say(context.bot, f"I'm no longer in {change.chat.title}. Its messages are kept.")
+        elif change.old_chat_member.status in present:
+            return  # only my permissions changed
+        elif change.from_user.id == self.config.owner_id:
+            self.store.save_chat(chat_id, "telegram", change.chat.title)
+            warning = ""
+            if not (
+                context.bot.can_read_all_group_messages
+                or change.new_chat_member.status == ChatMemberStatus.ADMINISTRATOR
+            ):
+                warning = (
+                    "\n\nI can't see normal messages there yet. In BotFather send /setprivacy, choose me, "
+                    "then Disable. Then restart me, remove me from the group and add me again."
+                )
+            await self.say(context.bot, f"Connected to {change.chat.title}.{warning}")
+        else:
+            # Someone else added me. Wait before leaving, because a group being upgraded
+            # to a supergroup can look the same until its migration message arrives.
+            context.job_queue.run_once(self.leave_if_unapproved, 15, data=change.chat.id)
+
+    async def leave_if_unapproved(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.store.is_active(str(context.job.data)):
+            with contextlib.suppress(TelegramError):
+                await context.bot.leave_chat(context.job.data)
+
+    async def on_group_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.effective_message
+        chat_id = str(msg.chat.id)
+        if msg.migrate_to_chat_id:
+            self.store.migrate_chat(chat_id, str(msg.migrate_to_chat_id), msg.chat.title)
+            return
+        if msg.migrate_from_chat_id:
+            self.store.migrate_chat(str(msg.migrate_from_chat_id), chat_id, msg.chat.title)
+            return
+        if not self.store.is_active(chat_id):
+            return
+        if text := describe(msg):
+            self.store.save_chat(chat_id, "telegram", msg.chat.title)  # follows renames
+            row = (str(msg.message_id), int(msg.date.timestamp()), sender_name(msg), text)
+            self.store.add_messages(chat_id, [row])
+
+    # --- scheduled ---
+
+    async def send_reminders(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        for task in self.store.due_tasks():
+            await self.say(context.bot, f"Reminder: {task['text']}")
+            self.store.mark_reminded(task["id"])
+
+    async def daily_digest(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.answer(context.bot, DIGEST)
+
+    async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        log.error("Unhandled error", exc_info=context.error)
+
+    def register(self, app: Application) -> None:
+        owner = filters.ChatType.PRIVATE & filters.User(self.config.owner_id) & filters.UpdateType.MESSAGE
+        commands = {
+            "start": self.on_start, "help": self.on_start, "chats": self.on_chats,
+            "digest": self.on_digest, "tasks": self.on_tasks, "new": self.on_new,
+            "forget": self.on_forget,
+        }  # fmt: skip
+        # block=False: a slow answer must not hold up recording the groups.
+        for name, handler in commands.items():
+            app.add_handler(CommandHandler(name, handler, filters=owner, block=False))
+        app.add_handler(MessageHandler(owner & filters.FORWARDED, self.on_forward))
+        app.add_handler(MessageHandler(owner & ~filters.COMMAND, self.on_owner_message, block=False))
+        app.add_handler(MessageHandler(filters.ChatType.GROUPS, self.on_group_message))
+        app.add_handler(CallbackQueryHandler(self.on_draft_button, pattern=r"^(send|discard):\d+$"))
+        app.add_handler(ChatMemberHandler(self.on_membership, ChatMemberHandler.MY_CHAT_MEMBER))
+        app.add_error_handler(self.on_error)
+        app.job_queue.run_repeating(self.send_reminders, 30, first=5)
+        if self.config.digest_time:
+            app.job_queue.run_daily(self.daily_digest, self.config.digest_time)
+
+
+async def tell_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        f"Your Telegram ID is {update.effective_user.id}. Set OWNER_ID to it and restart me."
+    )
+
+
+async def set_commands(app: Application) -> None:
+    await app.bot.set_my_commands(
+        [
+            BotCommand("digest", "What needs you from the last 24 hours"),
+            BotCommand("chats", "Connected chats"),
+            BotCommand("tasks", "Open tasks and reminders"),
+            BotCommand("new", "Start a fresh conversation"),
+            BotCommand("forget", "Delete a chat's stored messages"),
+            BotCommand("help", "How to use me"),
+        ]
+    )
+
+
+def main() -> None:
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines contain the bot token
+    config = load()
+    app = Application.builder().token(config.telegram_token).post_init(set_commands).build()
+    if config.owner_id is None:
+        log.warning("OWNER_ID is not set. Message the bot to get your ID; nothing else works yet.")
+        app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE, tell_id))
+    else:
+        store = Store(config.db_path)
+        Assistant(config, store, Brain(config, store)).register(app)
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
