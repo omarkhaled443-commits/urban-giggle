@@ -28,6 +28,8 @@ You need a computer or small server that stays on, with Docker.
 
 To change a setting later, edit `.env` and run `docker compose up -d`.
 
+On Google Cloud, `./deploy-gcp.sh PROJECT_ID` in Cloud Shell creates the server and runs the setup on it.
+
 Without Docker (Python 3.12 or later): `pip install -r requirements.txt`, `python -m assistant.setup`,
 then `python -m assistant`.
 Run only one copy at a time; Telegram refuses a second one.
