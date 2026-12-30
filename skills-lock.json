@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "self-learning": {
+      "commit": "1304fce375b5d4c4508cab9eea05bbb8b95c38f6",
+      "computedHash": "cf1ad87287c4a2f9a1560686470c54163aca4fccf863e428d6ebb1918c36e08d",
+      "installMode": "copy",
+      "skillPath": "skills/self-learning/SKILL.md",
+      "source": "kulaxyz/self-learning-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
