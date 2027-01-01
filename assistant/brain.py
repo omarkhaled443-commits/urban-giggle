@@ -69,6 +69,7 @@ Each question starts with the current local time in brackets."""
 
 MESSAGE_LIMIT = 300
 TEXT_LIMIT = 2000
+RESULT_LIMIT = 100_000  # characters in one search result, to bound the cost of a question
 DRAFT_LIMIT = 3500
 
 
@@ -102,18 +103,26 @@ class Brain:
     def _format(self, rows, total: int) -> str:
         if not rows:
             return "No messages match."
+        texts, size = [], 0
+        for row in reversed(rows):  # the newest matter most, so the oldest are left for the next page
+            text = row["text"]
+            if len(text) > TEXT_LIMIT:
+                text = text[:TEXT_LIMIT] + " [message cut here]"
+            text = f"#{row['id']} {self.local(row['ts'])} {row['sender']}: {text}"
+            size += len(text)
+            if texts and size > RESULT_LIMIT:
+                break
+            texts.append(text)
+        rows = rows[-len(texts) :]
         lines = [f"Showing {len(rows)} of {total} matching messages, oldest first."]
         if total > len(rows):
             lines.append(f"For older ones, repeat with before_message_id={rows[0]['id']}.")
         chat = None
-        for row in rows:
+        for row, text in zip(rows, reversed(texts)):
             if row["chat_id"] != chat:
                 chat = row["chat_id"]
                 lines.append(f"\n## {row['title']} (chat_id {chat})")
-            text = row["text"]
-            if len(text) > TEXT_LIMIT:
-                text = text[:TEXT_LIMIT] + " [message cut here]"
-            lines.append(f"#{row['id']} {self.local(row['ts'])} {row['sender']}: {text}")
+            lines.append(text)
         return "\n".join(lines)
 
     def tools(self, drafts: list[int], only_chat: str = "") -> list:
@@ -153,7 +162,7 @@ class Brain:
                 since: Earliest local date or time, such as 2026-01-31 or 2026-01-31T14:00.
                 until: Local date or time to stop before. A bare date means its midnight.
                 before_message_id: Continue further back from this message number.
-                limit: How many messages to return, at most 300.
+                limit: How many messages to return, at most 300. Long messages can mean fewer.
             """
             rows, total = store.find_messages(
                 chat_id=only_chat or chat_id or None,

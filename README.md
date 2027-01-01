@@ -40,7 +40,9 @@ Run only one copy at a time; Telegram refuses a second one.
 - It posts in a group only when you mention it there, reply to it there, or tap **Send** on a draft.
 - An answer in a group uses that group's messages only, never your other chats, tasks or private conversation.
 - Messages are stored unencrypted in `data/assistant.db` on your machine. Back that file up and
-  protect it. `/forget <chat name>` deletes a chat's messages.
+  protect it. Only the account that runs the bot can read it, so with Docker a backup needs `sudo`.
+- `/forget <chat name>` deletes a chat's messages and drafts, and your conversation with the bot, which
+  may quote them. Tasks stay, and so do messages already sent and copies in a Google Sheet or webhook.
 - When you ask something, the messages needed to answer it go to the Claude API. The default model
   requires Anthropic to retain API data for 30 days.
 - Group members see the bot in the member list, but it doesn't announce that it records. For groups

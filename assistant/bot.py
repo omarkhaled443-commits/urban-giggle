@@ -59,7 +59,7 @@ Send me a photo or a PDF with a question about it, or reply to one with your que
 /digest - what needs you from the last 24 hours
 /tasks - open tasks and reminders
 /new - start a fresh conversation
-/forget - delete a chat's stored messages"""
+/forget - delete a chat's stored messages, and our conversation"""
 
 
 def sender_name(msg: Message) -> str:
@@ -346,11 +346,16 @@ class Assistant:
             await self.say(context.bot, f"{problem}\n{names}")
             return
         chat = matches[0]
-        count = self.store.forget_chat(chat["id"])
+        async with self.lock:  # an answer in progress could save what it read afterwards
+            count = self.store.forget_chat(chat["id"])
         note = ""
         if chat["source"] == "telegram" and chat["active"]:
             note = " I'm still in the group and will keep reading. Remove me from it to stop."
-        await self.say(context.bot, f"Deleted {count} messages from {chat['title']}.{note}")
+        await self.say(
+            context.bot,
+            f"Deleted {count} messages from {chat['title']}, its drafts and our conversation so far. "
+            f"Tasks are kept.{note}",
+        )
 
     async def on_relay(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Set the webhook that gets a copy of group messages, for when .env is hard to reach."""

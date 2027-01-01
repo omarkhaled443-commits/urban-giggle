@@ -1,5 +1,6 @@
 """SQLite storage: chats, messages, tasks, drafts and the conversation with the owner."""
 
+import contextlib
 import os
 import sqlite3
 import time
@@ -43,10 +44,18 @@ def normalise(text: str) -> str:
 class Store:
     def __init__(self, path: str):
         if folder := os.path.dirname(path):
-            os.makedirs(folder, exist_ok=True)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+        if path != ":memory:":
+            # Messages are private: only this account may read them, in files from older versions too.
+            # SQLite gives the -wal and -shm files it makes the same permissions.
+            os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+            for file in (path, f"{path}-wal", f"{path}-shm"):
+                with contextlib.suppress(FileNotFoundError, PermissionError):
+                    os.chmod(file, 0o600)
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA secure_delete=ON")  # overwrite deleted text in the file
         self.db.executescript(SCHEMA)
 
     # --- owner ---
@@ -92,11 +101,18 @@ class Store:
         ).fetchall()
 
     def forget_chat(self, chat_id: str) -> int:
-        """Delete the stored messages. A live group stays connected."""
+        """Delete the stored messages and drafts. A live group stays connected.
+
+        The conversation with the owner goes too, because answers in it can quote the chat.
+        """
         count = self.db.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,)).rowcount
+        # Keep the emptied rows: a reused number would let an old Send button send a newer draft.
+        self.db.execute("UPDATE drafts SET text = '', status = 'deleted' WHERE chat_id = ?", (chat_id,))
+        self.clear_history()
         self.db.execute(
             "DELETE FROM chats WHERE id = ? AND NOT (source = 'telegram' AND active = 1)", (chat_id,)
         )
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the log holds copies of the text
         return count
 
     def migrate_chat(self, old: str, new: str, title: str) -> None:
