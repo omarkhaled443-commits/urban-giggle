@@ -34,6 +34,15 @@ Without Docker (Python 3.12 or later): `pip install -r requirements.txt`, `pytho
 then `python -m assistant`.
 Run only one copy at a time; Telegram refuses a second one.
 
+## Weekly follow-up report
+
+`/weekly` reports, for each project chat, what waits on whom and for how long, what is holding up work, and
+which instructions given in chat need written confirmation. `/weekly Site Team` covers one chat.
+To get it every week, run `./update.sh WEEKLY_REPORT=sun-08:00` on the server.
+
+It knows only what was written in the chats, so check items against your official logs before using them
+in a letter or a claim.
+
 ## Privacy and safety
 
 - The bot ignores everyone but its owner, and leaves groups that anyone else adds it to.

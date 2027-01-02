@@ -19,6 +19,21 @@ class Config:
     digest_time: time | None
     pair_code: str = ""
     relay_url: str = ""
+    weekly_time: tuple[int, time] | None = None  # day of the week, 0 for Sunday, and time
+
+
+DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+
+
+def weekly(text: str, tz: ZoneInfo) -> tuple[int, time] | None:
+    """Read a day and time such as sun-08:00."""
+    if not text:
+        return None
+    day, _, clock = text.lower().partition("-")
+    try:
+        return DAYS.index(day[:3]), time.fromisoformat(clock).replace(tzinfo=tz)
+    except ValueError:
+        raise SystemExit(f"WEEKLY_REPORT is {text}. Write a day and a time, such as sun-08:00.") from None
 
 
 def load() -> Config:
@@ -40,4 +55,5 @@ def load() -> Config:
         digest_time=time.fromisoformat(digest).replace(tzinfo=tz) if digest else None,
         pair_code=env("PAIR_CODE"),
         relay_url=env("RELAY_URL"),
+        weekly_time=weekly(env("WEEKLY_REPORT"), tz),
     )

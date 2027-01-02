@@ -33,7 +33,7 @@ from telegram.ext import (
 )
 
 from . import whatsapp
-from .brain import DIGEST, Brain, Reply
+from .brain import DIGEST, WEEKLY, Brain, Reply
 from .config import Config, load
 from .store import FORWARDED, Store, normalise
 
@@ -57,6 +57,7 @@ Send me a photo or a PDF with a question about it, or reply to one with your que
 
 /chats - connected chats
 /digest - what needs you from the last 24 hours
+/weekly - project follow-up report; add a chat name for that chat only
 /tasks - open tasks and reminders
 /new - start a fresh conversation
 /forget - delete a chat's stored messages, and our conversation"""
@@ -329,6 +330,10 @@ class Assistant:
     async def on_digest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.answer(context.bot, DIGEST)
 
+    async def on_weekly(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        only = f"\n\nCover only this chat or project: {' '.join(context.args)}" if context.args else ""
+        await self.answer(context.bot, WEEKLY + only)
+
     async def on_tasks(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.say(context.bot, self.brain.task_list() or "No open tasks.")
 
@@ -516,6 +521,9 @@ class Assistant:
     async def daily_digest(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.answer(context.bot, DIGEST)
 
+    async def weekly_report(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.answer(context.bot, WEEKLY)
+
     async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.error("Unhandled error", exc_info=context.error)
 
@@ -523,7 +531,7 @@ class Assistant:
         owner = filters.ChatType.PRIVATE & filters.User(self.config.owner_id) & filters.UpdateType.MESSAGE
         commands = {
             "start": self.on_start, "help": self.on_start, "chats": self.on_chats,
-            "digest": self.on_digest, "tasks": self.on_tasks, "new": self.on_new,
+            "digest": self.on_digest, "weekly": self.on_weekly, "tasks": self.on_tasks, "new": self.on_new,
             "forget": self.on_forget, "relay": self.on_relay,
         }  # fmt: skip
         # block=False: a slow answer must not hold up recording the groups.
@@ -538,6 +546,9 @@ class Assistant:
         app.job_queue.run_repeating(self.send_reminders, 30, first=5)
         if self.config.digest_time:
             app.job_queue.run_daily(self.daily_digest, self.config.digest_time)
+        if self.config.weekly_time:
+            day, moment = self.config.weekly_time
+            app.job_queue.run_daily(self.weekly_report, moment, days=(day,))
 
 
 class Pairing:
@@ -573,6 +584,7 @@ async def set_commands(app: Application) -> None:
     await app.bot.set_my_commands(
         [
             BotCommand("digest", "What needs you from the last 24 hours"),
+            BotCommand("weekly", "Project follow-up report"),
             BotCommand("chats", "Connected chats"),
             BotCommand("tasks", "Open tasks and reminders"),
             BotCommand("new", "Start a fresh conversation"),

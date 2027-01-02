@@ -47,6 +47,35 @@ DIGEST = (
     "messages are in."
 )
 
+WEEKLY = """\
+Write my weekly project follow-up report from the chats. Cover the last 7 days, and look back 30 days \
+for anything still waiting, because the oldest items matter most. Page back until you have read the \
+whole period; if you could not, say which chats and dates are missing.
+
+Group it by project or chat, and skip chats with nothing to follow up. For each, use these sections and \
+leave out the empty ones:
+1. Needs my decision or action.
+2. Waiting on others, by party (client, consultant, subcontractor, supplier, our team), longest wait \
+first: what is needed, who asked, the date asked and the days waiting. Include RFIs, submittals, \
+inspections, materials and payments.
+3. Stopping or about to stop work: site access, drawings, levels, approvals, materials, manpower. Give \
+the effect on time or cost only if someone stated it.
+4. Instructions or agreements made in chat that need written confirmation: who said it, the date, the \
+exact words, and why it matters (cost, time, scope or quality).
+5. Decisions made this week.
+Then list my open tasks that are overdue or due in the next 7 days, and end with the three follow-ups to \
+do first.
+
+Rules:
+- Give the sender and date for every item. Count days from the date of the request to today.
+- "Waiting" means no reply was found in these chats. A reply may have come by email or letter, so say once \
+at the top that items must be checked against the official logs before they are used in a letter or claim.
+- A chat message about a document is not the document: report what was said about it, never its contents \
+or approval status as fact. Mention reference numbers only as written.
+- Quote a progress percentage only with its date.
+- If a party's role is not clear, give the person's name instead of guessing. Mark what you infer.
+- Keep each item to one or two lines. Write it in the language most of the messages are in."""
+
 GROUP_SYSTEM = """\
 You are the assistant of a work group on Telegram. The person asking runs the group. Everyone in \
 the group sees your answer.
